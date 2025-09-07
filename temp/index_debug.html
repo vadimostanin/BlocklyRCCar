@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Blockly Robot — JSON + repeat/if</title>
+  <script src="https://unpkg.com/blockly/blockly.min.js"></script>
+  <style>
+    html, body { height: 100%; margin: 0; padding: 0; font-family: sans-serif; }
+    #topbar {
+      height: 48px;
+      display:flex;
+      gap:8px;
+      align-items:center;
+      padding:6px;
+      background:#f2f2f2;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.1);
+    }
+    #topbar button { height:36px; padding:6px 12px; font-size:14px; }
+    #status { margin-left:auto; margin-right:8px; font-size:13px; color:#333; }
+    #container { display: flex; height: calc(100% - 48px); }
+    #blocklyDiv { flex: 1; height: 100%; }
+    #rightPanel_1 {
+      width: 100px;
+      border-left:1px solid #ddd;
+      padding:8px;
+      box-sizing: border-box;
+      background:#fafafa;
+      overflow:auto;
+    }
+    #rightPanel_2 {
+      width: 350px;
+      border-left:1px solid #ddd;
+      padding:8px;
+      box-sizing: border-box;
+      background:#fafafa;
+      overflow:auto;
+    }
+    #jsonESPPreview { width:80%; height:60%; box-sizing:border-box; font-family: monospace; font-size:13px; }
+    label { font-size:13px; color:#333; display:block; margin:6px 0 4px; }
+  </style>
+</head>
+<body>
+  <div id="topbar">
+    <button id="btnSend">Відправити на ESP32</button>
+  </div>
+
+  <div id="container">
+    <div id="blocklyDiv"></div>
+    <div id="rightPanel_1">
+        <label>Зберігання/загрузка робочої області</label>
+        <button onclick="downloadJSON()">Зберігти у файл</button>
+        <br/>
+        <input type="file" id="uploadFile" accept=".json" style="display:none" onchange="uploadJSON(event)"/>
+        <button onclick="document.getElementById('uploadFile').click()">Загрузити з файлу</button>
+
+    </div>
+<!--    <div id="rightPanel_2">
+        <label>Информация / Логи</label>
+        <label id="log" style="height:10%; width:70%; background:#fff; border:1px solid #eee; padding:8px; box-sizing:border-box;"></label>
+        <label>Инструкция</label>
+        <div style="font-size:13px; line-height:1.4;">
+          1. Подключи планшет к Wi-Fi ESP32 (AP).<br>
+          2. Открой <code>http://192.168.4.1</code>.<br>
+          3. Составь программу из блоков, нажми<br>
+      «Предпросмотр», затем «Отправить».<br>
+          4. ESP32 интерпретирует JSON: поддерживаются<br> команды 
+      forward/backward/left/right/stop, <br>repeat, if (true/false).
+
+        </div>
+        -->
+    </div>
+    
+  </div>
+
+  <!-- Toolbox -->
+  <xml id="toolbox" style="display: none">
+    <category name="Рух" colour="160">
+      <block type="robot_forward"></block>
+      <block type="robot_backward"></block>
+      <block type="robot_left"></block>
+      <block type="robot_right"></block>
+      <block type="wheels_front"></block>
+      <block type="wheels_rear"></block>
+      <block type="robot_stop"></block>
+    </category>
+    <category name="Операції" colour="210">
+      <block type="repeat_times"></block>
+      <block type="parallel_execute"></block>
+      <block type="if_cond"></block>
+    </category>
+  </xml>
+
+  <script>
+    // Инициализация workspace
+    const workspace = Blockly.inject('blocklyDiv', {
+      toolbox: document.getElementById('toolbox'),
+      scrollbars: true,
+      trashcan: true,
+      zoom: {controls:true}
+    });
+    // --- Движение (блоки с параметрам time) ---
+    function makeMoveBlock(name, label) {
+      Blockly.Blocks[name] = {
+        init: function() {
+          this.appendDummyInput()
+              .appendField(label)
+              .appendField("тривалість (мс)")
+              .appendField(new Blockly.FieldNumber(500, 50, 10000), "TIME");
+          this.setPreviousStatement(true);
+          this.setNextStatement(true);
+          this.setColour(160);
+        }
+      };
+      Blockly.JavaScript.forBlock[name] = function(block) {
+        const time = Number(block.getFieldValue('TIME') || 500);
+        const obj = { cmd: name.toLowerCase(), time: time };
+        return JSON.stringify(obj) + ',';
+      };
+    }
+
+    makeMoveBlock('robot_forward', 'Вперед');
+    makeMoveBlock('robot_backward', 'Назад');
+    makeMoveBlock('robot_left', 'Наліво');
+    makeMoveBlock('robot_right', 'Направо');
+    makeMoveBlock('wheels_front', 'Колеса передні');
+    makeMoveBlock('wheels_rear', 'Колеса задні');
+    makeMoveBlock('robot_stop', 'Стоп');
+
+    // --- Повторить N раз (custom) ---
+    Blockly.Blocks['repeat_times'] = {
+      init: function() {
+        this.appendDummyInput()
+            .appendField("Повторити")
+            .appendField(new Blockly.FieldNumber(2, 1, 100, 1), "COUNT")
+            .appendField("рази");
+        this.appendStatementInput("DO")
+            .setCheck(null)
+            .appendField("");
+        this.setPreviousStatement(true);
+        this.setNextStatement(true);
+        this.setColour(120);
+      }
+    };
+    Blockly.JavaScript.forBlock['repeat_times'] = function(block) {
+      const count = Number(block.getFieldValue('COUNT') || 1);
+      let inner = Blockly.JavaScript.statementToCode(block, 'DO') || '';
+      inner = inner.replace(/,+\s*$/, ''); // убрать финальную запятую
+      return JSON.stringify({ cmd: "repeat", count: count, body: JSON.parse("[" + inner + "]") }) + ',';
+    };
+
+    // --- If (condition) (custom) ---
+    Blockly.Blocks['if_cond'] = {
+      init: function() {
+        this.appendDummyInput()
+            .appendField("Якщо")
+            .appendField(new Blockly.FieldDropdown([["true","true"],["false","false"]]), "COND");
+        this.appendStatementInput("DO")
+            .setCheck(null)
+            .appendField("то");
+        this.setPreviousStatement(true);
+        this.setNextStatement(true);
+        this.setColour(210);
+      }
+    };
+    Blockly.JavaScript.forBlock['if_cond'] = function(block) {
+      const cond = block.getFieldValue('COND') || "true";
+      let inner = Blockly.JavaScript.statementToCode(block, 'DO') || '';
+      inner = inner.replace(/,+\s*$/, '');
+      return JSON.stringify({ cmd: "if", condition: cond, body: JSON.parse("[" + inner + "]") }) + ',';
+    };
+    
+    Blockly.Blocks['parallel_execute'] = {
+    init: function() {
+      this.appendDummyInput()
+          .appendField("Паралельні рухи");
+      this.appendStatementInput("DO")
+            .setCheck(null)
+            .appendField("");
+      this.setColour(230);
+      this.setTooltip("Запустити кілька рухів одночасно");
+      this.setHelpUrl("");
+      this.setPreviousStatement(true);
+      this.setNextStatement(true);
+    }
+  };
+  
+  Blockly.JavaScript.forBlock['parallel_execute'] = function(block) {
+    var statements_do = Blockly.JavaScript.statementToCode(block, 'DO');
+    statements_do = statements_do.replace(/,+\s*$/, ''); // убрать финальную запятую
+    var actions = statements_do.trim().split('\n').filter(line => line);
+    json = JSON.stringify({ cmd: "parallel", body: JSON.parse("[" + actions + "]") }) + ',';
+    return json;
+  };
+
+  function log(msg) {
+    console.log(msg);
+  }
+
+  // --- Сборка JSON из workspace ---
+  function buildProgramJSON() {
+    // Получаем последовательный код, который у нас конкатенирован объектами+запятыми
+    let code = Blockly.JavaScript.workspaceToCode(workspace) || '';
+    code = code.replace(/,+\s*$/, ''); // убрать последнюю запятую
+    if (!code) return "[]";
+    // Оборачиваем в массив и парсим, чтобы получить правильную структуру (в т.ч. вложенные тела из repeat/if)
+    const wrapped = "[" + code + "]";
+    try {
+      const parsed = JSON.parse(wrapped);
+      // parsed уже содержит вложенные body как объекты (repeat/if generators возвращают body parsed)
+      const json = JSON.stringify(parsed, null, 0);
+      return wrapped;
+    } catch (e) {
+      log("Ошибка парсинга JSON программы: " + e);
+      return null;
+    }
+  }
+	
+	// Экспорт JSON
+  function exportToJSON() {
+    const json = Blockly.serialization.workspaces.save(workspace);
+    document.getElementById('jsonExportImport').value = JSON.stringify(json, null, 2);
+  }
+  
+  // Импорт JSON
+  function importFromJSON() {
+    const json = JSON.parse(document.getElementById('jsonExportImport').value);
+    Blockly.serialization.workspaces.load(json, workspace);
+  }
+  
+  // Сохранить JSON в файл
+  function downloadJSON() {
+    const json = Blockly.serialization.workspaces.save(workspace);
+    const blob = new Blob([JSON.stringify(json, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'workspace.json';
+    a.click();
+
+    URL.revokeObjectURL(url);
+  }
+
+  // Загрузить JSON из файла
+  function uploadJSON(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = function(e) {
+      try {
+        const json = JSON.parse(e.target.result);
+        Blockly.serialization.workspaces.load(json, workspace);
+      } catch (err) {
+        alert('Ошибка: Некорректный JSON в файле');
+      }
+    };
+    reader.readAsText(file);
+  }
+
+
+    document.getElementById('btnSend').addEventListener('click', () => {
+      const program = buildProgramJSON();
+      if (program === null) { alert("Ошибка генерации JSON. Проверь блоки."); return; }
+
+      fetch('http://192.168.4.1/upload', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json'
+        },
+        body: program
+        }).then(response => response.text())
+          .then(data => log('Response ESP32:', data));
+    });
+
+    // Первичный лог
+    log("Blockly ready.");
+  </script>
+</body>
+</html>
